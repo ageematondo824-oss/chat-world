@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mon Messager</title>
+<style>
+:root{--fond:#eef3f1;--carte:#fff;--texte:#12302a;--accent:#0b6e5a;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--fond:#0f1c19;--carte:#1b2e29;--texte:#e6f2ee;--accent:#23856f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font:16px system-ui,sans-serif}
+main{max-width:520px;height:100dvh;margin:auto;display:flex;flex-direction:column;gap:8px;padding:12px}
+input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid var(--accent);background:var(--carte);color:var(--texte)}
+button{background:var(--accent);color:#fff}
+#auth,#chat{display:flex;flex-direction:column;gap:8px}
+#chat{flex:1;min-height:0}
+#liste{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.msg{background:var(--carte);padding:8px 12px;border-radius:14px;align-self:flex-start;max-width:80%;overflow-wrap:anywhere}
+.moi{align-self:flex-end;background:var(--accent);color:#fff}
+.msg b{display:block;font-size:12px}
+form{display:flex;gap:8px}
+form input{flex:1;min-width:0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h2>Mon Messager</h2>
+  <div id="auth">
+    <input id="pseudo" placeholder="Pseudo (pour l'inscription)" maxlength="30">
+    <input id="email" type="email" placeholder="E-mail">
+    <input id="mdp" type="password" placeholder="Mot de passe (6 caractères minimum)">
+    <button id="connexion">Se connecter</button>
+    <button id="inscription">Créer un compte</button>
+    <p id="erreur" role="alert"></p>
+  </div>
+  <div id="chat" hidden>
+    <div id="liste"></div>
+    <form id="envoi">
+      <input id="texte" placeholder="Écrire un message" maxlength="1000" autocomplete="off">
+      <button>Envoyer</button>
+    </form>
+    <button id="sortie">Se déconnecter</button>
+  </div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Remplace ces deux valeurs par celles de ton projet Supabase
+const URL_PROJET = "https://czjoxieuriadhozgymnn.supabase.co";
+const CLE_PUBLIQUE = "sb_publishable_1ATM0h8Kp1qz-P0wNod8cA_Y73qQFqc";
+
+const db = supabase.createClient(URL_PROJET, CLE_PUBLIQUE);
+const $ = id => document.getElementById(id);
+let moi = null, canal = null, estAdmin = false;
+const vus = new Set();
+
+function afficher(m) {
+  if (vus.has(m.id)) return;
+  vus.add(m.id);
+  const d = document.createElement("div");
+  d.className = "msg" + (m.user_id === moi.id ? " moi" : "");
+  const nom = document.createElement("b");
+  nom.textContent = m.pseudo;
+  d.append(nom, m.contenu);
+  if (estAdmin) {
+    const b = document.createElement("button");
+    b.textContent = "Supprimer";
+    b.style.cssText = "display:block;padding:4px 8px;font-size:12px;margin-top:4px";
+    b.onclick = async () => {
+      const {error} = await db.from("messages").delete().eq("id", m.id);
+      if (error) return alert(error.message);
+      d.remove();
+    };
+    d.append(b);
+  }
+  $("liste").append(d);
+  $("liste").scrollTop = $("liste").scrollHeight;
+}
+
+async function ouvrirChat(user) {
+  if (moi) return;
+  moi = user;
+  $("auth").hidden = true;
+  $("chat").hidden = false;
+  const admin = await db.from("admins").select("user_id").maybeSingle();
+  estAdmin = !!admin.data;
+  canal = db.channel("salon")
+    .on("postgres_changes", {event:"INSERT", schema:"public", table:"messages"}, p => afficher(p.new))
+    .subscribe();
+  const {data, error} = await db.from("messages").select("*").order("id", {ascending:false}).limit(100);
+  if (error) return alert(error.message);
+  data.reverse().forEach(afficher);
+}
+
+$("inscription").onclick = async () => {
+  const pseudo = $("pseudo").value.trim();
+  if (!pseudo) return $("erreur").textContent = "Choisis un pseudo.";
+  const {data, error} = await db.auth.signUp({email:$("email").value, password:$("mdp").value, options:{data:{pseudo}}});
+  $("erreur").textContent = error ? error.message : data.session ? "" : "Confirme ton e-mail puis connecte-toi.";
+};
+
+$("connexion").onclick = async () => {
+  const {error} = await db.auth.signInWithPassword({email:$("email").value, password:$("mdp").value});
+  $("erreur").textContent = error ? error.message : "";
+};
+
+$("envoi").onsubmit = async e => {
+  e.preventDefault();
+  const contenu = $("texte").value.trim();
+  if (!contenu) return;
+  const {data, error} = await db.from("messages")
+    .insert({contenu, pseudo: moi.user_metadata.pseudo || (estAdmin ? "Admin" : "Anonyme")}).select().single();
+  if (error) return alert(error.message);
+  $("texte").value = "";
+  afficher(data);
+};
+
+$("sortie").onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+db.auth.onAuthStateChange((_, session) => {
+  if (session) setTimeout(() => ouvrirChat(session.user), 0);
+});
+</script>
+</body>
+</html>
